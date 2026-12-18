@@ -1,0 +1,242 @@
+name: Build Parsu Toolchain Bundle
+
+on:
+  push:
+    paths:
+      - 'core/parsu/src/compiler/**'
+      - '.github/workflows/build_parsu.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # LINUX (x86_64-unknown-linux-gnu)
+  build-linux-x86_64:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Install Build Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build mold clang lld patchelf
+
+      - name: Install LLVM & MLIR 23
+        run: |
+          wget https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 23 all
+          sudo apt-get install -y -qq libmlir-23-dev mlir-23-tools llvm-23-dev clang-23
+
+      - name: Configure CMake
+        run: |
+          cmake -B build_ci \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-23 \
+            -DCMAKE_CXX_COMPILER=clang++-23 \
+            -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm \
+            -DMLIR_DIR=/usr/lib/llvm-23/lib/cmake/mlir \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DCMAKE_INSTALL_RPATH="\$ORIGIN" \
+            core/parsu/src/compiler
+
+      - name: Build & Package Linux Bundle
+        run: |
+          cmake --build build_ci --parallel $(nproc)
+
+          BUNDLE_DIR="parsu-v0.2.0-x86_64-unknown-linux-gnu"
+          mkdir -p "$BUNDLE_DIR"
+
+          cp build_ci/libparsu_compiler.so "$BUNDLE_DIR/"
+
+          for f in /usr/lib/llvm-23/lib/libMLIR*.so* /usr/lib/llvm-23/lib/libLLVM*.so*; do
+            if [ -f "$f" ]; then
+              cp -L "$f" "$BUNDLE_DIR/" 2>/dev/null || true
+            fi
+          done
+
+          AUX_LIBS=(
+            "libz3.so.4"
+            "libxml2.so.2"
+            "libicuuc.so.70"
+            "libicudata.so.70"
+            "liblzma.so.5"
+            "libzstd.so.1"
+            "libtinfo.so.6"
+            "libedit.so.2"
+            "libbsd.so.0"
+            "libmd.so.0"
+          )
+
+          for lib in "${AUX_LIBS[@]}"; do
+            cp -L /usr/lib/x86_64-linux-gnu/$lib "$BUNDLE_DIR/" 2>/dev/null || \
+            cp -L /lib/x86_64-linux-gnu/$lib "$BUNDLE_DIR/" 2>/dev/null || true
+          done
+
+          cd "$BUNDLE_DIR"
+
+          MLIR_REAL=$(ls libMLIR*.so* 2>/dev/null | grep -E '\.so\.[0-9]' | head -n 1)
+          if [ -n "$MLIR_REAL" ]; then ln -sf "$MLIR_REAL" libMLIR.so; fi
+
+          LLVM_REAL=$(ls libLLVM*.so* 2>/dev/null | grep -E '\.so\.[0-9]' | head -n 1)
+          if [ -n "$LLVM_REAL" ]; then ln -sf "$LLVM_REAL" libLLVM.so; fi
+
+          ln -sf libz3.so.4 libz3.so 2>/dev/null || true
+          ln -sf libxml2.so.2 libxml2.so 2>/dev/null || true
+          ln -sf libicuuc.so.70 libicuuc.so 2>/dev/null || true
+          ln -sf libicudata.so.70 libicudata.so 2>/dev/null || true
+          ln -sf liblzma.so.5 liblzma.so 2>/dev/null || true
+          ln -sf libzstd.so.1 libzstd.so 2>/dev/null || true
+          ln -sf libtinfo.so.6 libtinfo.so 2>/dev/null || true
+          ln -sf libtinfo.so.6 libtinfo.so.5 2>/dev/null || true
+          ln -sf libedit.so.2 libedit.so 2>/dev/null || true
+          ln -sf libbsd.so.0 libbsd.so 2>/dev/null || true
+          ln -sf libmd.so.0 libmd.so 2>/dev/null || true
+          cd ..
+
+          for f in "$BUNDLE_DIR"/*.so*; do
+            if [ -f "$f" ] && [ ! -L "$f" ]; then
+              strip --strip-unneeded "$f" || true
+              patchelf --set-rpath '$ORIGIN' "$f" || true
+            fi
+          done
+
+          ls -lh "$BUNDLE_DIR"
+
+          tar -czf "${BUNDLE_DIR}.tar.gz" -C "$BUNDLE_DIR" .
+          sha256sum "${BUNDLE_DIR}.tar.gz" > "${BUNDLE_DIR}.tar.gz.sha256"
+
+          ls -lh "${BUNDLE_DIR}.tar.gz"
+
+      - name: Verify Bundle in Clean Arch Linux Container
+        run: |
+          docker run --rm \
+            -v "$PWD/parsu-v0.2.0-x86_64-unknown-linux-gnu":/bundle \
+            archlinux:latest /bin/bash -c "
+              pacman -Sy --noconfirm python > /dev/null 2>&1
+              python3 -c 'import ctypes; ctypes.CDLL(\"/bundle/libparsu_compiler.so\")'
+              echo '>>> SUCCESS: libparsu_compiler loaded cleanly on Arch Linux with ZERO missing dependencies!'
+            "
+
+      - name: Verify Bundle in Clean Ubuntu Container
+        run: |
+          docker run --rm \
+            -v "$PWD/parsu-v0.2.0-x86_64-unknown-linux-gnu":/bundle \
+            ubuntu:22.04 /bin/bash -c "
+              apt-get update -qq && apt-get install -y -qq python3
+              python3 -c 'import ctypes; ctypes.CDLL(\"/bundle/libparsu_compiler.so\")'
+              echo '>>> SUCCESS: libparsu_compiler loaded cleanly with ZERO missing dependencies!'
+            "
+
+      - name: Release Linux Bundle
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.2.0
+          files: |
+            parsu-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+            parsu-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # WINDOWS (x86_64-pc-windows-msvc)
+  build-windows-x86_64:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Ninja
+        uses: ashutoshvarma/setup-ninja@master
+
+      - name: Setup MSVC Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Setup LLVM & MLIR 23 (Windows Prebuilt)
+        uses: munich-quantum-software/setup-mlir@v1.4.2
+        with:
+          llvm-version: 23.1.0
+
+      - name: Configure CMake
+        shell: bash
+        run: |
+          cmake -B build_win \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR="$LLVM_DIR" \
+            -DMLIR_DIR="$MLIR_DIR" \
+            core/parsu/src/compiler
+
+      - name: Build & Package Windows Bundle
+        shell: bash
+        run: |
+          cmake --build build_win --config Release --parallel
+
+          BUNDLE_DIR="parsu-v0.2.0-x86_64-pc-windows-msvc"
+          mkdir -p "$BUNDLE_DIR"
+
+          if [ -f "build_win/parsu_compiler.dll" ]; then
+            cp build_win/parsu_compiler.dll "$BUNDLE_DIR/"
+          elif [ -f "build_win/Release/parsu_compiler.dll" ]; then
+            cp build_win/Release/parsu_compiler.dll "$BUNDLE_DIR/"
+          fi
+
+          LLVM_ROOT="$(cd "$LLVM_DIR/../../.." && pwd)"
+          if [ -d "$LLVM_ROOT/bin" ]; then
+            cp "$LLVM_ROOT/bin"/*.dll "$BUNDLE_DIR/" 2>/dev/null || true
+          fi
+
+          ls -la "$BUNDLE_DIR"
+
+          tar -czf "${BUNDLE_DIR}.tar.gz" -C "$BUNDLE_DIR" .
+          sha256sum "${BUNDLE_DIR}.tar.gz" > "${BUNDLE_DIR}.tar.gz.sha256"
+
+          ls -lh "${BUNDLE_DIR}.tar.gz"
+
+      - name: Verify Windows DLL Load and Symbols
+        shell: bash
+        run: |
+          python -c "
+          import ctypes
+          import os
+          import sys
+
+          dll_dir = os.path.abspath('parsu-v0.2.0-x86_64-pc-windows-msvc')
+          dll_path = os.path.join(dll_dir, 'parsu_compiler.dll')
+
+          if not os.path.exists(dll_path):
+              print(f'ERROR: File not found: {dll_path}')
+              sys.exit(1)
+
+          if hasattr(os, 'add_dll_directory'):
+              os.add_dll_directory(dll_dir)
+
+          try:
+              lib = ctypes.CDLL(dll_path)
+              print('>>> SUCCESS: parsu_compiler.dll loaded cleanly on Windows with ZERO missing dependencies!')
+
+              if not hasattr(lib, 'parsu_compile_bitcode'):
+                  print('ERROR: Missing exported symbol: parsu_compile_bitcode')
+                  sys.exit(1)
+              if not hasattr(lib, 'parsu_free_result'):
+                  print('ERROR: Missing exported symbol: parsu_free_result')
+                  sys.exit(1)
+              print('>>> SUCCESS: Verified C API exports: [parsu_compile_bitcode, parsu_free_result]')
+          except Exception as e:
+              print(f'ERROR: Failed to load DLL: {e}')
+              sys.exit(1)
+          "
+
+      - name: Release Windows Bundle
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.2.0
+          files: |
+            parsu-v0.2.0-x86_64-pc-windows-msvc.tar.gz
+            parsu-v0.2.0-x86_64-pc-windows-msvc.tar.gz.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

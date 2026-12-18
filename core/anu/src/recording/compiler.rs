@@ -1,4 +1,3 @@
-use crate::pipeline_synthesis::cache::RAMTaskCache;
 use crate::recording::queue::TaskQueue;
 use crate::recording::recipe::{BakeCommand, CompiledExecutionRecipe};
 use crate::recording::task::RawTask;
@@ -7,11 +6,7 @@ use ash::vk;
 pub struct FrameCompiler;
 
 impl FrameCompiler {
-    pub fn compile<'a>(
-        queue: &TaskQueue<'a>,
-        _descriptor_set: vk::DescriptorSet,
-        cache: &RAMTaskCache,
-    ) -> CompiledExecutionRecipe {
+    pub fn compile(queue: &TaskQueue) -> CompiledExecutionRecipe {
         let mut commands = Vec::with_capacity(queue.tasks.len() * 2);
         let mut barrier_batches = Vec::new();
 
@@ -23,38 +18,33 @@ impl FrameCompiler {
         for (idx, task) in queue.tasks.iter().enumerate() {
             match task {
                 RawTask::Compute(t) => {
-                    if cache.get_by_pipeline(t.pipeline).is_some() {
-                        let barriers = &optimal_barriers[idx];
-                        if !barriers.memory_barriers.is_empty() {
-                            let batch_idx = barrier_batches.len();
-                            barrier_batches.push(barriers.clone());
-                            commands.push(BakeCommand::PipelineBarrier {
-                                batch_idx,
-                                task_idx: idx,
-                            });
-                        }
-
-                        commands.push(BakeCommand::BindPipeline {
-                            bind_point: vk::PipelineBindPoint::COMPUTE,
-                            pipeline: t.pipeline,
-                        });
-
-                        let packed_args = t.args_ctx.pack();
-                        let aligned_args_size = (packed_args.len() + 255) & !255;
-
-                        task_offsets[idx] = current_offset;
-                        current_offset += aligned_args_size;
-
-                        commands.push(BakeCommand::PushConstants {
-                            stages: vk::ShaderStageFlags::COMPUTE,
-                            layout: t.layout,
+                    let barriers = &optimal_barriers[idx];
+                    if !barriers.memory_barriers.is_empty() {
+                        let batch_idx = barrier_batches.len();
+                        barrier_batches.push(barriers.clone());
+                        commands.push(BakeCommand::PipelineBarrier {
+                            batch_idx,
                             task_idx: idx,
                         });
-
-                        commands.push(BakeCommand::Dispatch { task_idx: idx });
                     }
-                }
 
+                    commands.push(BakeCommand::BindPipeline {
+                        bind_point: vk::PipelineBindPoint::COMPUTE,
+                        pipeline: t.pipeline,
+                    });
+
+                    let aligned_args_size = (t.args_ctx.packed_data.len() + 255) & !255;
+                    task_offsets[idx] = current_offset;
+                    current_offset += aligned_args_size;
+
+                    commands.push(BakeCommand::PushConstants {
+                        stages: vk::ShaderStageFlags::COMPUTE,
+                        layout: t.layout,
+                        task_idx: idx,
+                    });
+
+                    commands.push(BakeCommand::Dispatch { task_idx: idx });
+                }
                 RawTask::PresentBuffer(_) => {
                     let barriers = &optimal_barriers[idx];
                     if !barriers.memory_barriers.is_empty() {

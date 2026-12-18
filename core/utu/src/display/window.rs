@@ -21,6 +21,7 @@ pub struct GpuWindow {
     pub image_acquired_semaphores: Vec<vk::Semaphore>,
     pub render_finished_semaphores: Vec<vk::Semaphore>,
     pub in_flight_fences: Vec<vk::Fence>,
+    pub generation: u64,
 
     current_frame: usize,
     max_frames_in_flight: usize,
@@ -77,6 +78,7 @@ impl GpuWindow {
             image_acquired_semaphores: Vec::new(),
             render_finished_semaphores: Vec::new(),
             in_flight_fences: Vec::new(),
+            generation: 0,
             current_frame: 0,
             last_acquired_image: 0,
             max_frames_in_flight,
@@ -161,6 +163,7 @@ impl GpuWindow {
             self.extent = new_extent;
             self.images = new_images;
             self.image_views = new_image_views;
+            self.generation += 1;
         }
 
         Ok(())

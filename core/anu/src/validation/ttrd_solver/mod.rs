@@ -8,7 +8,7 @@ pub use reduction::TransitiveReductionSolver;
 
 use crate::recording::queue::TaskQueue;
 
-pub fn solve_optimal_barriers<'a>(queue: &TaskQueue<'a>) -> Vec<TaskBarriers> {
+pub fn solve_optimal_barriers<'a>(queue: &TaskQueue) -> Vec<TaskBarriers> {
     let initial_graph = DependencyGraph::build(queue);
 
     let reduced_graph = TransitiveReductionSolver::reduce(initial_graph);

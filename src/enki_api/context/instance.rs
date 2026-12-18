@@ -52,24 +52,6 @@ impl EnkiBuilder {
         self
     }
 
-    // /// Configures the maximum number of bindless sampled image descriptors.
-    // pub fn max_sampled_images(mut self, count: u32) -> Self {
-    //     self.config.max_sampled_images = count;
-    //     self
-    // }
-
-    // /// Configures the maximum number of bindless storage image descriptors.
-    // pub fn max_storage_images(mut self, count: u32) -> Self {
-    //     self.config.max_storage_images = count;
-    //     self
-    // }
-
-    // /// Configures the maximum number of bindless sampler descriptors.
-    // pub fn max_samplers(mut self, count: u32) -> Self {
-    //     self.config.max_samplers = count;
-    //     self
-    // }
-
     /// Finalizes configuration and initializes a headless GPU context.
     #[track_caller]
     pub fn init(self) -> Arc<Enki> {
@@ -287,14 +269,22 @@ impl Enki {
         F: FnOnce(&mut Flow<'_>) -> R,
     {
         match self.try_flow(f) {
-            Ok(output) => output,
+            Ok((output, _, _, _)) => output,
             Err(e) => handle_execution_error(&e),
         }
     }
 
     /// Records and executes an atomic flow, returning an explicit `Result` on failure.
     #[track_caller]
-    pub fn try_flow<R, F>(&self, f: F) -> Result<R>
+    pub fn try_flow<R, F>(
+        &self,
+        f: F,
+    ) -> Result<(
+        R,
+        std::time::Duration,
+        std::time::Duration,
+        std::time::Duration,
+    )>
     where
         F: FnOnce(&mut Flow<'_>) -> R,
     {
@@ -309,7 +299,7 @@ impl Enki {
         }
 
         flow.try_end_flow()?;
-        Ok(output)
+        Ok((output, flow.dur_params, flow.dur_submit, flow.dur_wait))
     }
 
     /// Resizes the underlying presentation window swapchain dimensions.

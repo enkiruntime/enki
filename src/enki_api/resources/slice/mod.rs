@@ -1,4 +1,3 @@
-pub mod dispatch;
 pub mod format;
 pub(crate) mod range;
 pub mod ro;

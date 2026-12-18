@@ -41,10 +41,7 @@ impl ComputePipelineFactory {
             .offset(0)
             .size(32);
 
-        let set_layouts = [engine.descriptor_layout.handle];
-
         let layout_info = vk::PipelineLayoutCreateInfo::default()
-            .set_layouts(&set_layouts)
             .push_constant_ranges(std::slice::from_ref(&push_constant_range));
 
         let pipeline_layout = unsafe {

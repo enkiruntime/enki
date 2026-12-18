@@ -30,6 +30,7 @@ utu = { package = "enki-utu", version = "0.3.0", path = "core/utu" }
 parsu = { package = "enki-parsu", version = "0.3.0", path = "core/parsu" }
 anu = { package = "enki-anu", version = "0.3.0", path = "core/anu" }
 enki_macros = { version = "0.3.0", path = "src/enki_macros" }
+enki_core = { path = "gpu/core" }
 
 ash = "0.38"
 anyhow = "1.0"

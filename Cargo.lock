@@ -250,6 +250,7 @@ dependencies = [
  "enki-apsu",
  "enki-parsu",
  "enki-utu",
+ "enki_core",
  "enki_macros",
  "raw-window-handle",
 ]
@@ -278,6 +279,10 @@ dependencies = [
  "ash-window",
  "raw-window-handle",
 ]
+
+[[package]]
+name = "enki_core"
+version = "0.1.0"
 
 [[package]]
 name = "enki_macros"

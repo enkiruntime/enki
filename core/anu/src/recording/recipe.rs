@@ -36,35 +36,34 @@ pub struct CompiledExecutionRecipe {
 }
 
 impl CompiledExecutionRecipe {
-    pub fn update_parameters<'a>(
+    pub fn update_parameters(
         &self,
         engine: &EnkiEngine,
-        current_queue: &TaskQueue<'a>,
+        current_queue: &TaskQueue,
         slot_idx: usize,
     ) -> anyhow::Result<()> {
         for (task_idx, task) in current_queue.tasks.iter().enumerate() {
-            if let RawTask::Compute(t) = task {
-                let packed_args = t.args_ctx.pack();
-                if !packed_args.is_empty() {
-                    let static_offset = self.task_offsets[task_idx];
-                    let target_offset = (slot_idx * self.total_frame_param_size) + static_offset;
+            if let RawTask::Compute(t) = task
+                && !t.args_ctx.packed_data.is_empty()
+            {
+                let static_offset = self.task_offsets[task_idx];
+                let target_offset = (slot_idx * self.total_frame_param_size) + static_offset;
 
-                    engine.param_arena.write_raw(
-                        target_offset,
-                        &packed_args,
-                        Some(&engine.transfer_manager),
-                    )?;
-                }
+                engine.param_arena.write_raw(
+                    target_offset,
+                    &t.args_ctx.packed_data,
+                    Some(&engine.transfer_manager),
+                )?;
             }
         }
         Ok(())
     }
 
-    pub fn record_commands<'a>(
+    pub fn record_commands(
         &self,
         engine: &EnkiEngine,
         cmd: vk::CommandBuffer,
-        current_queue: &TaskQueue<'a>,
+        current_queue: &TaskQueue,
         slot_idx: usize,
         query_pool: vk::QueryPool,
     ) -> anyhow::Result<()> {

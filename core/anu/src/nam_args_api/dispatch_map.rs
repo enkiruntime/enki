@@ -1,32 +1,5 @@
 use std::ops::Range;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExpectedParamKind {
-    PerCell,
-    Slice,
-    Atomic,
-    TileScratchpad,
-    ByValue,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NamParamMeta {
-    pub name: &'static str,
-    pub type_str: &'static str,
-    pub line: u32,
-    pub column: u32,
-    pub is_mutable: bool,
-    pub expected_kind: ExpectedParamKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NamSignatureContract {
-    pub nam_name: &'static str,
-    pub file_path: &'static str,
-    pub line: u32,
-    pub params: &'static [NamParamMeta],
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DispatchSafetyMode {
     #[default]
@@ -56,9 +29,6 @@ pub enum ResourceAccessKind {
         total_container_len: usize,
     },
     Atomic {
-        element_count: usize,
-    },
-    TileScratchpad {
         element_count: usize,
     },
     ValueUniform {
@@ -111,57 +81,28 @@ impl SpaceContract {
 }
 
 #[derive(Debug, Clone)]
-pub struct NamDispatchMap {
-    pub nam_name: String,
-
+pub struct NamDispatchMap<'a> {
+    pub nam_name: &'a str,
     pub safety_mode: DispatchSafetyMode,
-
     pub space: SpaceContract,
-
-    pub inputs: Vec<InputResourceRecord>,
-
+    pub inputs: &'a [InputResourceRecord],
     pub call_site: Option<(&'static str, u32, u32)>,
-
-    pub expected_contract: Option<&'static NamSignatureContract>,
 }
 
-impl NamDispatchMap {
+impl<'a> NamDispatchMap<'a> {
     pub fn new(
-        nam_name: String,
+        nam_name: &'a str,
         safety_mode: DispatchSafetyMode,
         space: SpaceContract,
+        inputs: &'a [InputResourceRecord],
         call_site: Option<(&'static str, u32, u32)>,
     ) -> Self {
         Self {
             nam_name,
             safety_mode,
             space,
-            inputs: Vec::with_capacity(8),
+            inputs,
             call_site,
-            expected_contract: None,
         }
-    }
-
-    #[inline]
-    pub fn with_contract(mut self, contract: &'static NamSignatureContract) -> Self {
-        self.expected_contract = Some(contract);
-        self
-    }
-
-    pub fn push_input(&mut self, input: InputResourceRecord) {
-        self.inputs.push(input);
-    }
-
-    pub fn inputs_for_root(
-        &self,
-        target_root: usize,
-    ) -> impl Iterator<Item = &InputResourceRecord> {
-        self.inputs
-            .iter()
-            .filter(move |i| i.root_id == Some(target_root))
-    }
-
-    pub fn has_mutable_inputs(&self) -> bool {
-        self.inputs.iter().any(|i| i.is_mutable)
     }
 }

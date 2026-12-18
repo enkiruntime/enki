@@ -70,7 +70,7 @@ pub fn lookup(code: u32) -> Option<DiagnosticTemplate> {
             None,
             Some("CPU architecture assembly instructions cannot run on GPU compute pipelines."),
             Some(
-                "use Enki space intrinsics (`space.sync()`, `space.x`, etc.) for hardware operations.",
+                "use Enki space intrinsics (`tile::sync()`, `space.x`, etc.) for hardware operations.",
             ),
         )),
 
@@ -104,10 +104,10 @@ pub fn lookup(code: u32) -> Option<DiagnosticTemplate> {
             "tile synchronization called here",
             Some("branch condition is non-uniform across tile cells"),
             Some(
-                "all cells in a tile must reach `space.sync()` concurrently; barriers inside non-uniform control flow cause permanent GPU hardware deadlocks.",
+                "all cells in a tile must reach `tile::sync()` concurrently; barriers inside non-uniform control flow cause permanent GPU hardware deadlocks.",
             ),
             Some(
-                "move `space.sync()` outside the conditional block or ensure the branch condition is uniform across the entire tile.",
+                "move `tile::sync();` outside the conditional block or ensure the branch condition is uniform across the entire tile.",
             ),
         )),
 

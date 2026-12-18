@@ -1,15 +1,23 @@
-use std::marker::PhantomData;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
-
 use anyhow::Context;
 use apsu::{BufferUsage, GpuDeviceBuffer};
-
-use anu::nam_args_api::{
-    AccessIntent, ArgDescriptor, ArgValue, GpuBufferTarget, GpuType, IngressContext,
-};
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::enki_api::context::active_engine;
+use crate::enki_api::context::ambient::{is_inside_active_flow, resolve_user_caller};
+use crate::enki_api::context::errors::emit_and_abort;
+
+#[track_caller]
+#[inline(always)]
+fn assert_host_accessible(operation: &'static str) {
+    if is_inside_active_flow() {
+        let raw_caller = std::panic::Location::caller();
+        let caller = resolve_user_caller(raw_caller);
+        let diag = anu::diagnostics::rt::phase_violation(operation, caller);
+        emit_and_abort(&diag);
+    }
+}
 
 /// Marks integer primitive types natively supported by GPU hardware atomic instructions.
 ///
@@ -56,7 +64,6 @@ impl GpuAtomicTarget for isize {
 pub struct GpuAtomic<T: GpuAtomicTarget> {
     pub slot_index: u32,
     pub device_address: u64,
-    pub state: Arc<AtomicU8>,
     pub _inner: Arc<GpuDeviceBuffer>,
     _phantom: PhantomData<T>,
 }
@@ -81,7 +88,6 @@ impl<T: GpuAtomicTarget> GpuAtomic<T> {
 
         let slot_index = device_buffer.id;
         let device_address = device_buffer.device_address();
-        let state = device_buffer.state.clone();
 
         let bytes: &[u8] = unsafe {
             std::slice::from_raw_parts(&initial_value as *const T as *const u8, size_bytes as usize)
@@ -95,7 +101,6 @@ impl<T: GpuAtomicTarget> GpuAtomic<T> {
         Self {
             slot_index,
             device_address,
-            state,
             _inner: Arc::new(device_buffer),
             _phantom: PhantomData,
         }
@@ -107,7 +112,9 @@ impl<T: GpuAtomicTarget> GpuAtomic<T> {
     ///
     /// # Diagnostics
     /// Halts execution with diagnostic **`error[E2001]`** if called inside an active `flow`.
+    #[track_caller]
     pub fn get(&self) -> T {
+        assert_host_accessible("get on `GpuAtomic`");
         self.try_get()
             .expect("[GpuAtomic] Failed to read atomic value from GPU VRAM")
     }
@@ -143,7 +150,9 @@ impl<T: GpuAtomicTarget> GpuAtomic<T> {
     ///
     /// # Diagnostics
     /// Halts execution with diagnostic **`error[E2001]`** if called inside an active `flow`.
+    #[track_caller]
     pub fn set(&self, value: T) {
+        assert_host_accessible("set on `GpuAtomic`");
         self.try_set(value)
             .expect("[GpuAtomic] Failed to write atomic value to GPU VRAM");
     }
@@ -158,24 +167,6 @@ impl<T: GpuAtomicTarget> GpuAtomic<T> {
             .transfer_manager
             .write_buffer(&self._inner, 0, byte_data)
             .map_err(|e| anyhow::anyhow!("[GpuAtomic] set failed: {}", e))
-    }
-}
-
-impl<T: GpuAtomicTarget> GpuType for &GpuAtomic<T> {
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::atomic_cell::<T>()
-    }
-
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        let desc = Self::describe();
-        ctx.push_arg(ArgValue::BufferBDA(self.device_address), desc);
-
-        ctx.push_resource_binding(
-            format!("GpuAtomic_Slot_{}", self.slot_index),
-            self.slot_index,
-            self.state.clone(),
-            AccessIntent::ReadWrite,
-        );
     }
 }
 
@@ -196,7 +187,6 @@ pub struct GpuAtomicVec<T: GpuAtomicTarget> {
     pub element_count: usize,
     pub stride: u32,
     pub device_address: u64,
-    pub state: Arc<AtomicU8>,
     pub _inner: Arc<GpuDeviceBuffer>,
     _phantom: PhantomData<T>,
 }
@@ -215,31 +205,30 @@ impl<T: GpuAtomicTarget> GpuAtomicVec<T> {
 
         let element_count = data.len();
         let element_size = std::mem::size_of::<T>();
-        let size_bytes = std::mem::size_of_val(data) as u64;
+        let alloc_bytes = ((element_count.max(1)) * element_size) as u64;
 
-        let device_buffer = GpuDeviceBuffer::new(allocator, size_bytes, usage)
+        let device_buffer = GpuDeviceBuffer::new(allocator, alloc_bytes, usage)
             .map_err(|e| anyhow::anyhow!("[GpuAtomicVec] Failed to allocate device buffer: {}", e))
             .unwrap();
 
         let slot_index = device_buffer.id;
         let device_address = device_buffer.device_address();
-        let state = device_buffer.state.clone();
 
-        let bytes: &[u8] = unsafe {
-            std::slice::from_raw_parts(data.as_ptr() as *const u8, std::mem::size_of_val(data))
-        };
-
-        transfer_manager
-            .write_buffer(&device_buffer, 0, bytes)
-            .map_err(|e| anyhow::anyhow!("[GpuAtomicVec] Failed to upload initial data: {}", e))
-            .unwrap();
+        if !data.is_empty() {
+            let bytes: &[u8] = unsafe {
+                std::slice::from_raw_parts(data.as_ptr() as *const u8, std::mem::size_of_val(data))
+            };
+            transfer_manager
+                .write_buffer(&device_buffer, 0, bytes)
+                .map_err(|e| anyhow::anyhow!("[GpuAtomicVec] Failed to upload initial data: {}", e))
+                .unwrap();
+        }
 
         Self {
             slot_index,
             element_count,
             stride: element_size as u32,
             device_address,
-            state,
             _inner: Arc::new(device_buffer),
             _phantom: PhantomData,
         }
@@ -256,22 +245,20 @@ impl<T: GpuAtomicTarget> GpuAtomicVec<T> {
             | BufferUsage::TRANSFER_SRC;
 
         let element_size = std::mem::size_of::<T>();
-        let size_bytes = (capacity * element_size) as u64;
+        let alloc_bytes = ((capacity.max(1)) * element_size) as u64;
 
-        let device_buffer = GpuDeviceBuffer::new(allocator, size_bytes, usage)
+        let device_buffer = GpuDeviceBuffer::new(allocator, alloc_bytes, usage)
             .map_err(|e| anyhow::anyhow!("[GpuAtomicVec] Allocation failed: {}", e))
             .unwrap();
 
         let slot_index = device_buffer.id;
         let device_address = device_buffer.device_address();
-        let state = device_buffer.state.clone();
 
         Self {
             slot_index,
             element_count: capacity,
             stride: element_size as u32,
             device_address,
-            state,
             _inner: Arc::new(device_buffer),
             _phantom: PhantomData,
         }
@@ -295,7 +282,12 @@ impl<T: GpuAtomicTarget> GpuAtomicVec<T> {
     ///
     /// # Diagnostics
     /// Halts execution with diagnostic **`error[E2001]`** if called inside an active `flow`.
+    #[track_caller]
     pub fn to_vec(&self) -> anyhow::Result<Vec<T>> {
+        assert_host_accessible("to_vec on `GpuAtomicVec`");
+        if self.element_count == 0 {
+            return Ok(Vec::new());
+        }
         let engine = active_engine();
         let last_value = engine.timeline_counter.load(Ordering::SeqCst);
 
@@ -322,70 +314,3 @@ impl<T: GpuAtomicTarget> GpuAtomicVec<T> {
         Ok(out_data)
     }
 }
-
-impl<T: GpuAtomicTarget> GpuType for &GpuAtomicVec<T> {
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::atomic_slice::<T>()
-    }
-
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        let desc = Self::describe();
-        ctx.push_arg(
-            ArgValue::SliceBDA {
-                bda: self.device_address,
-                count: self.element_count as u64,
-            },
-            desc,
-        );
-
-        ctx.push_resource_binding(
-            format!("GpuAtomicVec_Slot_{}", self.slot_index),
-            self.slot_index,
-            self.state.clone(),
-            AccessIntent::ReadWrite,
-        );
-    }
-}
-
-impl<T: GpuAtomicTarget> GpuType for &mut GpuAtomic<T> {
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::atomic_cell::<T>()
-    }
-
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        let desc = Self::describe();
-        ctx.push_arg(ArgValue::BufferBDA(self.device_address), desc);
-        ctx.push_resource_binding(
-            format!("GpuAtomic_Slot_{}", self.slot_index),
-            self.slot_index,
-            self.state.clone(),
-            AccessIntent::ReadWrite,
-        );
-    }
-}
-
-impl<T: GpuAtomicTarget> GpuType for &mut GpuAtomicVec<T> {
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::atomic_slice::<T>()
-    }
-
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        let desc = Self::describe();
-        ctx.push_arg(
-            ArgValue::SliceBDA {
-                bda: self.device_address,
-                count: self.element_count as u64,
-            },
-            desc,
-        );
-        ctx.push_resource_binding(
-            format!("GpuAtomicVec_Slot_{}", self.slot_index),
-            self.slot_index,
-            self.state.clone(),
-            AccessIntent::ReadWrite,
-        );
-    }
-}
-
-impl<T: GpuAtomicTarget> GpuBufferTarget<T> for GpuAtomic<T> {}
-impl<T: GpuAtomicTarget> GpuBufferTarget<T> for GpuAtomicVec<T> {}

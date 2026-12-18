@@ -15,7 +15,7 @@ impl SpatialBorrowChecker {
     fn check_space_domain_bounds(map: &NamDispatchMap) -> Result<(), BorrowViolation> {
         let required_cells = map.space.total_cells;
 
-        for input in &map.inputs {
+        for input in map.inputs {
             if let ResourceAccessKind::PerCell { element_count } = input.access_kind {
                 if element_count < required_cells {
                     return Err(BorrowViolation::SpaceDomainOverflow {
@@ -102,7 +102,7 @@ impl SpatialBorrowChecker {
             return Ok(());
         }
 
-        for input in &map.inputs {
+        for input in map.inputs {
             if input.is_mutable {
                 if let ResourceAccessKind::Slice { element_range, .. } = &input.access_kind {
                     return Err(BorrowViolation::UnrestrictedSliceMutInSafeMode {

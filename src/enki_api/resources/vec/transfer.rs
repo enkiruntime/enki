@@ -20,7 +20,7 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         let engine = active_engine();
         let element_size = std::mem::size_of::<T>();
-        let byte_offset = self.offset as u64 + (index * element_size) as u64;
+        let byte_offset = (index * element_size) as u64;
 
         let mut out_val = MaybeUninit::<T>::uninit();
         let byte_slice: &mut [u8] = unsafe {
@@ -63,7 +63,7 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         engine
             .transfer_manager
-            .read_buffer(&self._inner, self.offset as u64, byte_slice)
+            .read_buffer(&self._inner, 0, byte_slice)
             .expect("[GpuVec Transfer] Failed to read bytes from GPU VRAM");
 
         unsafe {
@@ -132,7 +132,7 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         let engine = active_engine();
         let element_size = std::mem::size_of::<T>();
-        let byte_offset = self.offset as u64 + (offset * element_size) as u64;
+        let byte_offset = (offset * element_size) as u64;
         let size_in_bytes = data.len() * element_size;
 
         let byte_data: &[u8] =
@@ -164,7 +164,7 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         let engine = active_engine();
         let element_size = std::mem::size_of::<T>();
-        let byte_offset = self.offset as u64 + (old_len * element_size) as u64;
+        let byte_offset = (old_len * element_size) as u64;
         let size_in_bytes = data.len() * element_size;
 
         let byte_data: &[u8] =

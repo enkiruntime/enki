@@ -4,14 +4,11 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 use std::sync::{Arc, Mutex};
 
-use apsu::{
-    ApsuAllocator, ApsuArena, BufferUsage, GpuDeviceBuffer, GpuImage, GpuSampler,
-    GpuTransferManager,
-};
+use apsu::{ApsuAllocator, ApsuArena, BufferUsage, GpuTransferManager};
 
 use utu::vulkan::{
-    DescriptorPoolBuilder, DescriptorSetLayoutBuilder, PhysicalDeviceInfo, VulkanCommandPool,
-    VulkanDeviceBuilder, VulkanInstanceBuilder, VulkanSemaphore,
+    PhysicalDeviceInfo, VulkanCommandPool, VulkanDeviceBuilder, VulkanInstanceBuilder,
+    VulkanSemaphore,
 };
 
 use parsu::drivers::{self};
@@ -190,63 +187,6 @@ impl EnkiEngineBuilder {
         allocator_raw._device_keeper = Some(device.clone());
         let allocator = Arc::new(allocator_raw);
 
-        let descriptor_layout = DescriptorSetLayoutBuilder::new()
-            .add_binding(
-                2,
-                vk::DescriptorType::SAMPLED_IMAGE,
-                self.config.max_sampled_images,
-                vk::ShaderStageFlags::ALL,
-                vk::DescriptorBindingFlags::PARTIALLY_BOUND
-                    | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            )
-            .add_binding(
-                3,
-                vk::DescriptorType::STORAGE_IMAGE,
-                self.config.max_storage_images,
-                vk::ShaderStageFlags::ALL,
-                vk::DescriptorBindingFlags::PARTIALLY_BOUND
-                    | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            )
-            .add_binding(
-                4,
-                vk::DescriptorType::SAMPLER,
-                self.config.max_samplers,
-                vk::ShaderStageFlags::ALL,
-                vk::DescriptorBindingFlags::PARTIALLY_BOUND
-                    | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            )
-            .build(&device.logical_device)?;
-
-        let descriptor_pool = DescriptorPoolBuilder::new()
-            .add_pool_size(
-                vk::DescriptorType::SAMPLED_IMAGE,
-                self.config.max_sampled_images,
-            )
-            .add_pool_size(
-                vk::DescriptorType::STORAGE_IMAGE,
-                self.config.max_storage_images,
-            )
-            .add_pool_size(vk::DescriptorType::SAMPLER, self.config.max_samplers)
-            .with_max_sets(1)
-            .with_flags(vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND)
-            .build(&device.logical_device)?;
-
-        let descriptor_set = descriptor_pool.allocate_set(descriptor_layout.handle)?;
-
-        let dummy_buffer = GpuDeviceBuffer::new(
-            allocator.clone(),
-            16,
-            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::UNIFORM_BUFFER,
-        )?;
-        let dummy_image = GpuImage::new(
-            allocator.clone(),
-            1,
-            1,
-            vk::Format::R8G8B8A8_UNORM,
-            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE,
-        )?;
-        let dummy_sampler = GpuSampler::new(allocator.clone(), &vk::SamplerCreateInfo::default())?;
-
         let command_pool = VulkanCommandPool::new(
             &device.logical_device,
             queue_family_idx,
@@ -301,12 +241,7 @@ impl EnkiEngineBuilder {
                 .context("[EnkiBuilder] Failed to create Vulkan Query Pool")?
         };
 
-        let properties = unsafe {
-            instance
-                .instance
-                .get_physical_device_properties(selected_gpu_info.handle)
-        };
-        let timestamp_period = properties.limits.timestamp_period;
+        let timestamp_period = selected_gpu_info.properties.limits.timestamp_period;
 
         let pipeline_cache_create_info = vk::PipelineCacheCreateInfo::default();
         let pipeline_cache = unsafe {
@@ -316,31 +251,19 @@ impl EnkiEngineBuilder {
                 .context("[EnkiBuilder] Failed to create Vulkan Pipeline Cache")?
         };
 
-        let physical_device_properties = unsafe {
-            instance
-                .instance
-                .get_physical_device_properties(selected_gpu_info.handle)
-        };
-        let pipeline_cache_uuid = physical_device_properties.pipeline_cache_uuid;
+        let pipeline_cache_uuid = selected_gpu_info.properties.pipeline_cache_uuid;
 
         let timeline_semaphore = VulkanSemaphore::new_timeline(&device.logical_device, 0)?;
         let command_ring = TimelineCommandRing::new(&device.logical_device, queue_family_idx, 4)?;
 
         let synthesizer = PipelineSynthesizer::new();
         let recipe_cache = Mutex::new(HashMap::new());
-        let resource_cache = Mutex::new(HashMap::new());
 
         let engine = EnkiEngine {
             instance,
             device,
             queue,
             allocator,
-            descriptor_pool,
-            descriptor_layout,
-            descriptor_set,
-            dummy_buffer,
-            dummy_image,
-            dummy_sampler,
             transfer_manager,
             param_arena,
             _transfer_command_pool: command_pool,
@@ -350,7 +273,6 @@ impl EnkiEngineBuilder {
             pipeline_cache_uuid,
             synthesizer,
             recipe_cache,
-            resource_cache,
             query_pool,
             max_timestamp_queries,
             timestamp_period,

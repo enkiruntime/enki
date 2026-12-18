@@ -1,225 +1,220 @@
 use std::mem::size_of;
 
 use crate::enki_api::resources::atomic::GpuAtomicTarget;
-use crate::enki_api::resources::{GpuAtomic, GpuAtomicVec, GpuParam, GpuTileMem};
-use anu::nam_args_api::{
-    AccessIntent, ArgDescriptor, ArgValue, IngressContext, InputResourceRecord, ResourceAccessKind,
-};
+use crate::enki_api::resources::{GpuAtomic, GpuAtomicVec, GpuParam, GpuVec, Slice, SliceMut};
+use anu::nam_args_api::{ArgDescriptor, IngressContext, InputResourceRecord, ResourceAccessKind};
 
 pub trait GpuTypeMatch<'target> {
     type Target;
-    fn describe() -> ArgDescriptor;
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>);
-    fn as_input_record(&self, arg_index: usize) -> InputResourceRecord;
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext);
 }
 
-// 1. GpuParam
+// GpuParam<T> -> T
 impl<'target, T: Copy + Send + Sync + 'static> GpuTypeMatch<'target> for GpuParam<T> {
     type Target = T;
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::by_value::<T>()
-    }
 
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
         let size = size_of::<T>();
         let bytes =
-            unsafe { std::slice::from_raw_parts(&self.value as *const T as *const u8, size) }
-                .to_vec();
-        ctx.push_arg(ArgValue::Payload(bytes), Self::describe());
-    }
+            unsafe { std::slice::from_raw_parts(&self.value as *const T as *const u8, size) };
 
-    fn as_input_record(&self, arg_index: usize) -> InputResourceRecord {
-        InputResourceRecord {
-            arg_index,
-            root_id: None,
-            access_kind: ResourceAccessKind::ValueUniform {
-                byte_size: size_of::<T>(),
+        ctx.push_bytes(
+            bytes,
+            ArgDescriptor::by_value::<T>(),
+            InputResourceRecord {
+                arg_index,
+                root_id: None,
+                access_kind: ResourceAccessKind::ValueUniform { byte_size: size },
+                is_mutable: false,
+                element_type_name: std::any::type_name::<T>(),
             },
-            is_mutable: false,
-            element_type_name: std::any::type_name::<T>(),
-        }
+        );
     }
 }
 
 impl<'target, T: Copy + Send + Sync + 'static> GpuTypeMatch<'target> for &GpuParam<T> {
     type Target = T;
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::by_value::<T>()
-    }
 
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        GpuTypeMatch::collect(*self, ctx);
-    }
-
-    fn as_input_record(&self, arg_index: usize) -> InputResourceRecord {
-        GpuTypeMatch::as_input_record(*self, arg_index)
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
+        GpuTypeMatch::bind(*self, arg_index, ctx);
     }
 }
 
-// 2. GpuTileMem
-impl<'target, T: Copy + Send + Sync + 'static, const N: usize> GpuTypeMatch<'target>
-    for GpuTileMem<T, N>
-{
-    type Target = &'target mut [T; N];
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::workgroup_scratchpad::<T, N>()
-    }
+// GpuVec<T> -> &T / &mut T
+impl<'target, T: Copy + Send + Sync + 'static> GpuTypeMatch<'target> for &'target GpuVec<T> {
+    type Target = &'target T;
 
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        ctx.push_arg(ArgValue::ZeroFootprint, Self::describe());
-    }
-
-    fn as_input_record(&self, arg_index: usize) -> InputResourceRecord {
-        InputResourceRecord {
-            arg_index,
-            root_id: None,
-            access_kind: ResourceAccessKind::TileScratchpad { element_count: N },
-            is_mutable: true,
-            element_type_name: std::any::type_name::<T>(),
-        }
-    }
-}
-
-impl<'target, T: Copy + Send + Sync + 'static, const N: usize> GpuTypeMatch<'target>
-    for &'target GpuTileMem<T, N>
-{
-    type Target = &'target mut [T; N];
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::workgroup_scratchpad::<T, N>()
-    }
-
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        GpuTypeMatch::collect(*self, ctx);
-    }
-
-    fn as_input_record(&self, arg_index: usize) -> InputResourceRecord {
-        GpuTypeMatch::as_input_record(*self, arg_index)
-    }
-}
-
-// 3. Atomics
-impl<'target, T: GpuAtomicTarget> GpuTypeMatch<'target> for &'target GpuAtomic<T> {
-    type Target = &'target T::NamTarget;
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::atomic_cell::<T>()
-    }
-
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        ctx.push_arg(ArgValue::BufferBDA(self.device_address), Self::describe());
-        ctx.push_resource_binding(
-            format!("GpuAtomic_Slot_{}", self.slot_index),
-            self.slot_index,
-            self.state.clone(),
-            AccessIntent::ReadWrite,
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
+        ctx.push_bda(
+            self.device_address(),
+            ArgDescriptor::spmd_cell_const::<T>(false),
+            InputResourceRecord {
+                arg_index,
+                root_id: Some(self.slot_index() as usize),
+                access_kind: ResourceAccessKind::PerCell {
+                    element_count: self.len,
+                },
+                is_mutable: false,
+                element_type_name: std::any::type_name::<T>(),
+            },
         );
     }
+}
 
-    fn as_input_record(&self, arg_index: usize) -> InputResourceRecord {
-        InputResourceRecord {
-            arg_index,
-            root_id: Some(self.slot_index as usize),
-            access_kind: ResourceAccessKind::Atomic { element_count: 1 },
-            is_mutable: true,
-            element_type_name: std::any::type_name::<T>(),
-        }
+impl<'target, T: Copy + Send + Sync + 'static> GpuTypeMatch<'target> for &'target mut GpuVec<T> {
+    type Target = &'target mut T;
+
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
+        ctx.push_bda(
+            self.device_address(),
+            ArgDescriptor::spmd_cell_mut::<T>(false),
+            InputResourceRecord {
+                arg_index,
+                root_id: Some(self.slot_index() as usize),
+                access_kind: ResourceAccessKind::PerCell {
+                    element_count: self.len,
+                },
+                is_mutable: true,
+                element_type_name: std::any::type_name::<T>(),
+            },
+        );
+    }
+}
+
+// Slice<T> & SliceMut<T> -> &[T] / &mut [T]
+impl<'target, T: Copy + Send + Sync + 'static> GpuTypeMatch<'target> for &'target Slice<'_, T> {
+    type Target = &'target [T];
+
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
+        ctx.push_slice_bda(
+            self.device_address(),
+            self.len as u64,
+            ArgDescriptor::global_slice_read::<T>(false),
+            InputResourceRecord {
+                arg_index,
+                root_id: Some(self.root_id()),
+                access_kind: ResourceAccessKind::Slice {
+                    element_range: self.element_range(),
+                    total_container_len: self.len,
+                },
+                is_mutable: false,
+                element_type_name: std::any::type_name::<T>(),
+            },
+        );
+    }
+}
+
+impl<'target, T: Copy + Send + Sync + 'static> GpuTypeMatch<'target> for &'target SliceMut<'_, T> {
+    type Target = &'target [T];
+
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
+        ctx.push_slice_bda(
+            self.device_address(),
+            self.len as u64,
+            ArgDescriptor::global_slice_read::<T>(false),
+            InputResourceRecord {
+                arg_index,
+                root_id: Some(self.root_id()),
+                access_kind: ResourceAccessKind::Slice {
+                    element_range: self.element_range(),
+                    total_container_len: self.len,
+                },
+                is_mutable: false,
+                element_type_name: std::any::type_name::<T>(),
+            },
+        );
+    }
+}
+
+impl<'target, T: Copy + Send + Sync + 'static> GpuTypeMatch<'target>
+    for &'target mut SliceMut<'_, T>
+{
+    type Target = &'target mut [T];
+
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
+        ctx.push_slice_bda(
+            self.device_address(),
+            self.len as u64,
+            ArgDescriptor::global_slice_read_write::<T>(false),
+            InputResourceRecord {
+                arg_index,
+                root_id: Some(self.root_id()),
+                access_kind: ResourceAccessKind::Slice {
+                    element_range: self.element_range(),
+                    total_container_len: self.len,
+                },
+                is_mutable: true,
+                element_type_name: std::any::type_name::<T>(),
+            },
+        );
+    }
+}
+
+// GpuAtomic<T> & GpuAtomicVec<T> -> &AtomicT / &[AtomicT]
+impl<'target, T: GpuAtomicTarget> GpuTypeMatch<'target> for &'target GpuAtomic<T> {
+    type Target = &'target T::NamTarget;
+
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
+        ctx.push_bda(
+            self.device_address,
+            ArgDescriptor::atomic_cell::<T>(),
+            InputResourceRecord {
+                arg_index,
+                root_id: Some(self.slot_index as usize),
+                access_kind: ResourceAccessKind::Atomic { element_count: 1 },
+                is_mutable: true,
+                element_type_name: std::any::type_name::<T>(),
+            },
+        );
     }
 }
 
 impl<'target, T: GpuAtomicTarget> GpuTypeMatch<'target> for &'target mut GpuAtomic<T> {
     type Target = &'target T::NamTarget;
 
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::atomic_cell::<T>()
-    }
-
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        ctx.push_arg(ArgValue::BufferBDA(self.device_address), Self::describe());
-        ctx.push_resource_binding(
-            format!("GpuAtomic_Slot_{}", self.slot_index),
-            self.slot_index,
-            self.state.clone(),
-            AccessIntent::ReadWrite,
-        );
-    }
-
-    fn as_input_record(&self, arg_index: usize) -> InputResourceRecord {
-        InputResourceRecord {
-            arg_index,
-            root_id: Some(self.slot_index as usize),
-            access_kind: ResourceAccessKind::Atomic { element_count: 1 },
-            is_mutable: true,
-            element_type_name: std::any::type_name::<T>(),
-        }
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
+        let r: &GpuAtomic<T> = &**self;
+        GpuTypeMatch::bind(&r, arg_index, ctx);
     }
 }
 
 impl<'target, T: GpuAtomicTarget> GpuTypeMatch<'target> for &'target GpuAtomicVec<T> {
     type Target = &'target [T::NamTarget];
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::atomic_slice::<T>()
-    }
 
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        ctx.push_arg(
-            ArgValue::SliceBDA {
-                bda: self.device_address,
-                count: self.element_count as u64,
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
+        ctx.push_slice_bda(
+            self.device_address,
+            self.element_count as u64,
+            ArgDescriptor::atomic_slice::<T>(),
+            InputResourceRecord {
+                arg_index,
+                root_id: Some(self.slot_index as usize),
+                access_kind: ResourceAccessKind::Atomic {
+                    element_count: self.element_count,
+                },
+                is_mutable: true,
+                element_type_name: std::any::type_name::<T>(),
             },
-            Self::describe(),
         );
-        ctx.push_resource_binding(
-            format!("GpuAtomicVec_Slot_{}", self.slot_index),
-            self.slot_index,
-            self.state.clone(),
-            AccessIntent::ReadWrite,
-        );
-    }
-
-    fn as_input_record(&self, arg_index: usize) -> InputResourceRecord {
-        InputResourceRecord {
-            arg_index,
-            root_id: Some(self.slot_index as usize),
-            access_kind: ResourceAccessKind::Atomic {
-                element_count: self.element_count,
-            },
-            is_mutable: true,
-            element_type_name: std::any::type_name::<T>(),
-        }
     }
 }
 
 impl<'target, T: GpuAtomicTarget> GpuTypeMatch<'target> for &'target mut GpuAtomicVec<T> {
     type Target = &'target [T::NamTarget];
 
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::atomic_slice::<T>()
-    }
-
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        ctx.push_arg(
-            ArgValue::SliceBDA {
-                bda: self.device_address,
-                count: self.element_count as u64,
-            },
-            Self::describe(),
-        );
-        ctx.push_resource_binding(
-            format!("GpuAtomicVec_Slot_{}", self.slot_index),
-            self.slot_index,
-            self.state.clone(),
-            AccessIntent::ReadWrite,
-        );
-    }
-
-    fn as_input_record(&self, arg_index: usize) -> InputResourceRecord {
-        InputResourceRecord {
-            arg_index,
-            root_id: Some(self.slot_index as usize),
-            access_kind: ResourceAccessKind::Atomic {
-                element_count: self.element_count,
-            },
-            is_mutable: true,
-            element_type_name: std::any::type_name::<T>(),
-        }
+    #[inline(always)]
+    fn bind(&self, arg_index: usize, ctx: &mut IngressContext) {
+        let r: &GpuAtomicVec<T> = &**self;
+        GpuTypeMatch::bind(&r, arg_index, ctx);
     }
 }

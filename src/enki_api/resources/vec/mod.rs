@@ -1,5 +1,4 @@
 pub mod core;
-pub mod dispatch;
 pub mod format;
 pub mod lifecycle;
 pub mod ops;

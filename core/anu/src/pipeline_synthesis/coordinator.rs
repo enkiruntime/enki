@@ -142,13 +142,11 @@ fn convert_to_parsu_c_descriptors(descriptors: &[ArgDescriptor]) -> Vec<ParsuArg
                 AccessMode::GlobalSliceReadWrite => 4,
                 AccessMode::AtomicCell => 5,
                 AccessMode::AtomicSlice => 6,
-                AccessMode::WorkgroupScratchpad => 7,
             };
 
             let domain_val = match d.domain {
                 MemoryDomain::ArenaPayload => 0,
                 MemoryDomain::PhysicalStorageBuffer => 1,
-                MemoryDomain::WorkgroupShared => 2,
                 MemoryDomain::ZeroSized => 3,
             };
 

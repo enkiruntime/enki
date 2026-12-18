@@ -1,6 +1,5 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
 
 use crate::enki_api::context::active_engine;
 use apsu::{BufferUsage, GpuDeviceBuffer};
@@ -20,13 +19,11 @@ use apsu::{BufferUsage, GpuDeviceBuffer};
 /// - **Zero-Sized Types:** Zero-sized types (ZST) are strictly forbidden on GPU hardware.
 pub struct GpuVec<T: Copy + Send + Sync + 'static> {
     pub(crate) slot_index: u32,
-    pub(crate) offset: u32,
     pub(crate) stride: u32,
     pub(crate) len: usize,
     pub(crate) capacity: usize,
     pub(crate) device_address: u64,
     pub(crate) size_in_bytes: u64,
-    pub(crate) state: Arc<AtomicU8>,
     pub(crate) _inner: Arc<GpuDeviceBuffer>,
     pub(crate) _phantom: PhantomData<T>,
 }
@@ -82,13 +79,11 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         Self {
             slot_index,
-            offset: 0,
             stride: element_size,
             len: 0,
             capacity,
             device_address,
             size_in_bytes,
-            state: buffer.state.clone(),
             _inner: buffer,
             _phantom: PhantomData,
         }
@@ -119,13 +114,11 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         Self {
             slot_index,
-            offset: 0,
             stride: element_size as u32,
             len: count,
             capacity: count,
             device_address,
             size_in_bytes,
-            state: buffer.state.clone(),
             _inner: buffer,
             _phantom: PhantomData,
         }
@@ -153,13 +146,11 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         Self {
             slot_index,
-            offset: 0,
             stride: element_size as u32,
             len: count,
             capacity: count,
             device_address,
             size_in_bytes,
-            state: buffer.state.clone(),
             _inner: buffer,
             _phantom: PhantomData,
         }

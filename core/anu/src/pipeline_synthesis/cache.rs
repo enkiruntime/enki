@@ -57,11 +57,6 @@ impl RAMTaskCache {
         lock.get(&key).cloned()
     }
 
-    pub fn get_by_pipeline(&self, pipeline: ash::vk::Pipeline) -> Option<TaskCompilationArtifact> {
-        let lock = self.cache.read().unwrap();
-        lock.values().find(|a| a.pipeline == pipeline).cloned()
-    }
-
     pub fn drain_all(&self) -> Vec<TaskCompilationArtifact> {
         let mut lock = self.cache.write().unwrap();
         lock.drain().map(|(_, v)| v).collect()

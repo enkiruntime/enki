@@ -1,4 +1,4 @@
-use super::graph::{DependencyGraph, DependencyEdge};
+use super::graph::{DependencyEdge, DependencyGraph};
 use std::collections::HashSet;
 
 pub struct TransitiveReductionSolver;
@@ -14,19 +14,30 @@ impl TransitiveReductionSolver {
         }
 
         let mut redundant_edge_indices = HashSet::new();
+        let mut visited = vec![false; tasks_count];
+        let mut stack = Vec::with_capacity(tasks_count);
 
-        for u in 0..tasks_count {
-            for &edge_idx in &adj[u] {
-                let edge = &original_edges[edge_idx];
-                let v = edge.destination_task;
+        for (u, edges_from_u) in adj.iter().enumerate() {
+            for &edge_idx in edges_from_u {
+                let v = original_edges[edge_idx].destination_task;
 
-                if dfs_reachability(u, v, &adj, &original_edges, edge_idx, &redundant_edge_indices, tasks_count) {
+                if dfs_reachability(
+                    u,
+                    v,
+                    &adj,
+                    &original_edges,
+                    edge_idx,
+                    &redundant_edge_indices,
+                    &mut visited,
+                    &mut stack,
+                ) {
                     redundant_edge_indices.insert(edge_idx);
                 }
             }
         }
 
-        let mut reduced_edges = Vec::with_capacity(original_edges.len() - redundant_edge_indices.len());
+        let mut reduced_edges =
+            Vec::with_capacity(original_edges.len() - redundant_edge_indices.len());
         for (idx, edge) in original_edges.into_iter().enumerate() {
             if !redundant_edge_indices.contains(&idx) {
                 reduced_edges.push(edge);
@@ -40,6 +51,7 @@ impl TransitiveReductionSolver {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dfs_reachability(
     start: usize,
     target: usize,
@@ -47,10 +59,11 @@ fn dfs_reachability(
     edges: &[DependencyEdge],
     ignored_edge_idx: usize,
     redundant_indices: &HashSet<usize>,
-    tasks_count: usize,
+    visited: &mut [bool],
+    stack: &mut Vec<usize>,
 ) -> bool {
-    let mut visited = vec![false; tasks_count];
-    let mut stack = Vec::with_capacity(tasks_count);
+    visited.fill(false);
+    stack.clear();
 
     stack.push(start);
     visited[start] = true;
@@ -61,17 +74,11 @@ fn dfs_reachability(
         }
 
         for &edge_idx in &adj[curr] {
-            if edge_idx == ignored_edge_idx {
+            if edge_idx == ignored_edge_idx || redundant_indices.contains(&edge_idx) {
                 continue;
             }
 
-            if redundant_indices.contains(&edge_idx) {
-                continue;
-            }
-
-            let edge = &edges[edge_idx];
-            let next = edge.destination_task;
-
+            let next = edges[edge_idx].destination_task;
             if !visited[next] {
                 visited[next] = true;
                 stack.push(next);

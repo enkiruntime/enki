@@ -2,7 +2,6 @@ use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::ops::{Range, RangeBounds};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
 
 use super::range::ResolvedRange;
 use crate::enki_api::context::active_engine;
@@ -24,12 +23,11 @@ use apsu::GpuDeviceBuffer;
 /// are explicitly permitted to overlap during kernel dispatches.
 pub struct Slice<'a, T: Copy + Send + Sync + 'static> {
     pub(crate) slot_index: u32,
-    pub(crate) offset: u32,
+    pub(crate) offset: u64,
     pub(crate) element_offset: usize,
     pub(crate) stride: u32,
     pub(crate) len: usize,
     pub(crate) device_address: u64,
-    pub(crate) state: Arc<AtomicU8>,
     pub(crate) _inner: Arc<GpuDeviceBuffer>,
     pub(crate) _phantom: PhantomData<&'a T>,
 }
@@ -43,7 +41,6 @@ impl<'a, T: Copy + Send + Sync + 'static> Clone for Slice<'a, T> {
             stride: self.stride,
             len: self.len,
             device_address: self.device_address,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: PhantomData,
         }
@@ -105,12 +102,11 @@ impl<'a, T: Copy + Send + Sync + 'static> Slice<'a, T> {
 
         Slice {
             slot_index: self.slot_index,
-            offset: self.offset + byte_offset as u32,
+            offset: self.offset + byte_offset as u64,
             element_offset: self.element_offset + resolved.start,
             stride: self.stride,
             len: resolved.count,
             device_address: self.device_address + byte_offset,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: PhantomData,
         }

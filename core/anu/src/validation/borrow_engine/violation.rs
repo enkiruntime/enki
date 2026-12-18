@@ -1,35 +1,7 @@
-use crate::nam_args_api::NamParamMeta;
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BorrowViolation {
-    ArityMismatch {
-        nam_name: &'static str,
-        nam_file: &'static str,
-        nam_line: u32,
-        expected_count: usize,
-        provided_count: usize,
-    },
-
-    MutabilityMismatch {
-        param: NamParamMeta,
-        arg_index: usize,
-        provided_type_name: &'static str,
-    },
-
-    SemanticKindMismatch {
-        param: NamParamMeta,
-        arg_index: usize,
-        expected_kind_str: &'static str,
-        provided_kind_str: &'static str,
-    },
-
-    TypeMismatch {
-        param: NamParamMeta,
-        arg_index: usize,
-        provided_type_name: &'static str,
-    },
-
     SpaceDomainOverflow {
         arg_index: usize,
         type_name: &'static str,

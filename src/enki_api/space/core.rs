@@ -42,24 +42,6 @@ pub struct Space {
 }
 
 impl Space {
-    /// Synchronizes all execution threads within the current spatial tile.
-    ///
-    /// # Diagnostics
-    ///
-    /// Triggers a compile-error `error[E0009]` if all cells in a tile do not reach `space.sync()` concurrently.
-    ///
-    /// Does nothing if the `#[nam]` function is called on the CPU.
-    #[inline(always)]
-    pub fn sync(&self) {
-        __enki_sync();
-    }
-
-    /// Returns the global coordinate along the X axis.
-    #[inline(always)]
-    pub const fn pos_x(&self) -> usize {
-        self.x
-    }
-
     /// Returns the global (x, y) coordinates as a 2D tuple.
     #[inline(always)]
     pub const fn pos_xy(&self) -> (usize, usize) {
@@ -70,12 +52,6 @@ impl Space {
     #[inline(always)]
     pub const fn pos_xyz(&self) -> (usize, usize, usize) {
         (self.x, self.y, self.z)
-    }
-
-    /// Returns the local cell coordinate along the X axis inside the tile.
-    #[inline(always)]
-    pub const fn cell_x(&self) -> usize {
-        self.cell_x
     }
 
     /// Returns the local cell (cell_x, cell_y) coordinates inside the tile.
@@ -90,12 +66,6 @@ impl Space {
         (self.cell_x, self.cell_y, self.cell_z)
     }
 
-    /// Returns the tile index along the X axis in the global tile grid.
-    #[inline(always)]
-    pub const fn tile_x(&self) -> usize {
-        self.tile_x
-    }
-
     /// Returns the tile index (tile_x, tile_y) in the global tile grid.
     #[inline(always)]
     pub const fn tile_xy(&self) -> (usize, usize) {
@@ -106,12 +76,6 @@ impl Space {
     #[inline(always)]
     pub const fn tile_xyz(&self) -> (usize, usize, usize) {
         (self.tile_x, self.tile_y, self.tile_z)
-    }
-
-    /// Returns the global domain size along the X axis.
-    #[inline(always)]
-    pub const fn size_x(&self) -> usize {
-        self.size_x
     }
 
     /// Returns the global domain (size_x, size_y) as a 2D tuple.
@@ -287,59 +251,4 @@ impl Space {
     pub fn aspect_ratio(&self) -> f32 {
         self.size_x as f32 / self.size_y.max(1) as f32
     }
-
-    /// Encodes normalized floating-point RGBA components into a packed `u32` integer (`0xAABBGGRR` / `0xAARRGGBB`).
-    #[inline(always)]
-    pub fn set_rgba_color(&self, r: f32, g: f32, b: f32, a: f32) -> u32 {
-        let a = (a.clamp(0.0, 1.0) * 255.0) as u32;
-        let r = (r.clamp(0.0, 1.0) * 255.0) as u32;
-        let g = (g.clamp(0.0, 1.0) * 255.0) as u32;
-        let b = (b.clamp(0.0, 1.0) * 255.0) as u32;
-
-        (a << 24) | (r << 16) | (g << 8) | b
-    }
-
-    /// Encodes normalized RGB components into a packed `u32` integer with full alpha (`a = 1.0`).
-    #[inline(always)]
-    pub fn set_rgb_color(&self, r: f32, g: f32, b: f32) -> u32 {
-        self.set_rgba_color(r, g, b, 1.0)
-    }
-
-    /// Encodes normalized RG components into a packed `u32` integer (`b = 0.0, a = 1.0`).
-    #[inline(always)]
-    pub fn set_rg_color(&self, r: f32, g: f32) -> u32 {
-        self.set_rgba_color(r, g, 0.0, 1.0)
-    }
-
-    /// Encodes normalized red component into a packed `u32` integer (`g = 0.0, b = 0.0, a = 1.0`).
-    #[inline(always)]
-    pub fn set_r_color(&self, r: f32) -> u32 {
-        self.set_rgba_color(r, 0.0, 0.0, 1.0)
-    }
-
-    /// Encodes normalized green component into a packed `u32` integer (`r = 0.0, b = 0.0, a = 1.0`).
-    #[inline(always)]
-    pub fn set_g_color(&self, g: f32) -> u32 {
-        self.set_rgba_color(0.0, g, 0.0, 1.0)
-    }
-
-    /// Encodes normalized blue component into a packed `u32` integer (`r = 0.0, g = 0.0, a = 1.0`).
-    #[inline(always)]
-    pub fn set_b_color(&self, b: f32) -> u32 {
-        self.set_rgba_color(0.0, 0.0, b, 1.0)
-    }
-
-    /// Encodes normalized alpha component into a packed `u32` integer with black color.
-    #[inline(always)]
-    pub fn set_a_color(&self, a: f32) -> u32 {
-        self.set_rgba_color(0.0, 0.0, 0.0, a)
-    }
-}
-
-#[unsafe(no_mangle)]
-#[inline(never)]
-#[cold]
-pub extern "C" fn __enki_sync() {
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-    core::hint::black_box(());
 }

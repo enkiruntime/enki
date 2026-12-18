@@ -20,7 +20,7 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         let engine = active_engine();
         let element_size = std::mem::size_of::<T>();
-        let byte_offset = self.offset as u64 + (self.len * element_size) as u64;
+        let byte_offset = (self.len * element_size) as u64;
 
         let byte_data: &[u8] =
             unsafe { std::slice::from_raw_parts(&value as *const T as *const u8, element_size) };
@@ -47,10 +47,9 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         self.len -= 1;
         let last_index = self.len;
-
         let engine = active_engine();
         let element_size = std::mem::size_of::<T>();
-        let byte_offset = self.offset as u64 + (last_index * element_size) as u64;
+        let byte_offset = (last_index * element_size) as u64;
 
         let mut out_val = MaybeUninit::<T>::uninit();
         let byte_slice: &mut [u8] = unsafe {
@@ -102,7 +101,7 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
             let old_len = self.len;
             let host_fill = vec![value; additional];
             let element_size = std::mem::size_of::<T>();
-            let byte_offset = self.offset as u64 + (old_len * element_size) as u64;
+            let byte_offset = (old_len * element_size) as u64;
             let size_in_bytes = additional * element_size;
 
             let engine = active_engine();
@@ -143,7 +142,7 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         engine
             .transfer_manager
-            .write_buffer(&self._inner, self.offset as u64, byte_data)
+            .write_buffer(&self._inner, 0, byte_data)
             .expect("[GpuVec Ops] Failed to fill vector in GPU VRAM");
     }
 }
@@ -164,12 +163,11 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         Slice {
             slot_index: self.slot_index,
-            offset: self.offset + byte_offset as u32,
+            offset: byte_offset,
             element_offset: resolved.start,
             stride: self.stride,
             len: resolved.count,
             device_address: self.device_address + byte_offset,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: std::marker::PhantomData,
         }
@@ -189,12 +187,11 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         SliceMut {
             slot_index: self.slot_index,
-            offset: self.offset + byte_offset as u32,
+            offset: byte_offset,
             element_offset: resolved.start,
             stride: self.stride,
             len: resolved.count,
             device_address: self.device_address + byte_offset,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: std::marker::PhantomData,
         }
@@ -214,24 +211,22 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         let left = SliceMut {
             slot_index: self.slot_index,
-            offset: self.offset,
+            offset: 0,
             element_offset: 0,
             stride: self.stride,
             len: mid,
             device_address: self.device_address,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: std::marker::PhantomData,
         };
 
         let right = SliceMut {
             slot_index: self.slot_index,
-            offset: self.offset + byte_split as u32,
+            offset: byte_split,
             element_offset: mid,
             stride: self.stride,
             len: self.len - mid,
             device_address: self.device_address + byte_split,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: std::marker::PhantomData,
         };
@@ -265,12 +260,11 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
 
         SliceMut {
             slot_index: self.slot_index,
-            offset: self.offset + byte_offset as u32,
+            offset: byte_offset,
             element_offset: resolved.start,
             stride: self.stride,
             len: resolved.count,
             device_address: self.device_address + byte_offset,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: std::marker::PhantomData,
         }

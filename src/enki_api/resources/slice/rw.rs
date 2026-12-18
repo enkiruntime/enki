@@ -1,7 +1,6 @@
 use std::marker::PhantomData;
 use std::ops::{Range, RangeBounds};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
 
 use crate::enki_api::context::active_engine;
 use crate::enki_api::context::ambient::{is_inside_active_flow, resolve_user_caller};
@@ -31,12 +30,11 @@ use apsu::GpuDeviceBuffer;
 ///   with diagnostic **`error[E1007]`**.
 pub struct SliceMut<'a, T: Copy + Send + Sync + 'static> {
     pub(crate) slot_index: u32,
-    pub(crate) offset: u32,
+    pub(crate) offset: u64,
     pub(crate) element_offset: usize,
     pub(crate) stride: u32,
     pub(crate) len: usize,
     pub(crate) device_address: u64,
-    pub(crate) state: Arc<AtomicU8>,
     pub(crate) _inner: Arc<GpuDeviceBuffer>,
     pub(crate) _phantom: PhantomData<&'a mut T>,
 }
@@ -116,19 +114,17 @@ impl<'a, T: Copy + Send + Sync + 'static> SliceMut<'a, T> {
             stride: self.stride,
             len: mid,
             device_address: self.device_address,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: PhantomData,
         };
 
         let right = SliceMut {
             slot_index: self.slot_index,
-            offset: self.offset + byte_split as u32,
+            offset: self.offset + byte_split as u64,
             element_offset: self.element_offset + mid,
             stride: self.stride,
             len: self.len - mid,
             device_address: self.device_address + byte_split,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: PhantomData,
         };
@@ -147,12 +143,11 @@ impl<'a, T: Copy + Send + Sync + 'static> SliceMut<'a, T> {
 
         SliceMut {
             slot_index: self.slot_index,
-            offset: self.offset + byte_offset as u32,
+            offset: self.offset + byte_offset as u64,
             element_offset: self.element_offset + resolved.start,
             stride: self.stride,
             len: resolved.count,
             device_address: self.device_address + byte_offset,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: PhantomData,
         }
@@ -168,7 +163,6 @@ impl<'a, T: Copy + Send + Sync + 'static> SliceMut<'a, T> {
             stride: self.stride,
             len: self.len,
             device_address: self.device_address,
-            state: self.state.clone(),
             _inner: self._inner.clone(),
             _phantom: PhantomData,
         }
@@ -184,7 +178,6 @@ impl<'a, T: Copy + Send + Sync + 'static> SliceMut<'a, T> {
             stride: self.stride,
             len: self.len,
             device_address: self.device_address,
-            state: self.state.clone(),
             _inner: self._inner,
             _phantom: PhantomData,
         }

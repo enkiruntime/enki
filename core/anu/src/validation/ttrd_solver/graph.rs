@@ -1,4 +1,3 @@
-use crate::nam_args_api::AccessIntent;
 use crate::recording::queue::TaskQueue;
 use crate::recording::task::RawTask;
 use std::collections::HashMap;
@@ -24,7 +23,7 @@ pub struct DependencyGraph {
 }
 
 impl DependencyGraph {
-    pub fn build<'a>(queue: &TaskQueue<'a>) -> Self {
+    pub fn build(queue: &TaskQueue) -> Self {
         let tasks_count = queue.tasks.len();
         let mut edges = Vec::new();
 
@@ -38,12 +37,12 @@ impl DependencyGraph {
         for (curr_idx, task) in queue.tasks.iter().enumerate() {
             match task {
                 RawTask::Compute(t) => {
-                    for bound_res in &t.args_ctx.bound_resources {
-                        let slot = bound_res.slot_index;
-                        let is_write = matches!(
-                            bound_res.intent,
-                            AccessIntent::Write | AccessIntent::ReadWrite
-                        );
+                    for input in &t.args_ctx.inputs {
+                        let slot = match input.root_id {
+                            Some(id) => id as u32,
+                            None => continue,
+                        };
+                        let is_write = input.is_mutable;
 
                         let history =
                             history_map
@@ -89,7 +88,9 @@ impl DependencyGraph {
                                 });
                             }
 
-                            history.last_readers.push(curr_idx);
+                            if history.last_writer != Some(curr_idx) {
+                                history.last_readers.push(curr_idx);
+                            }
                         }
                     }
                 }

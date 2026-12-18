@@ -12,11 +12,57 @@ use super::instant::GpuInstant;
 use anu::diagnostics::source::Span;
 use anu::nam_args_api::NamDispatchMap;
 use anu::pipeline_synthesis::ComputeSynthesisInput;
+use anu::pipeline_synthesis::TaskCompilationArtifact;
 use anu::recording::queue::TaskQueue;
 use anu::recording::recipe::CompiledExecutionRecipe;
 use anu::recording::task::{ComputeTask, PresentBufferTask, RawTask};
 use anu::validation::{BorrowEngine, FrameBorrowLedger};
+use std::any::TypeId;
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
 use utu::GpuWindow;
+
+static CACHED_MANIFEST_DIR: OnceLock<Option<String>> = OnceLock::new();
+static FAST_PIPELINE_CACHE: OnceLock<
+    RwLock<HashMap<(TypeId, (u32, u32, u32)), TaskCompilationArtifact>>,
+> = OnceLock::new();
+static NAM_NAME_CACHE: OnceLock<RwLock<HashMap<TypeId, String>>> = OnceLock::new();
+
+fn get_pipeline_cache()
+-> &'static RwLock<HashMap<(TypeId, (u32, u32, u32)), TaskCompilationArtifact>> {
+    FAST_PIPELINE_CACHE.get_or_init(|| RwLock::new(HashMap::with_capacity(64)))
+}
+
+fn resolve_nam_name_cached<F: 'static>() -> String {
+    let cache = NAM_NAME_CACHE.get_or_init(|| RwLock::new(HashMap::with_capacity(32)));
+    let type_id = TypeId::of::<F>();
+
+    if let Ok(guard) = cache.read()
+        && let Some(name) = guard.get(&type_id)
+    {
+        return name.clone();
+    }
+
+    let full_name = std::any::type_name::<F>();
+    let base = match full_name.find('<') {
+        Some(idx) => &full_name[..idx],
+        None => full_name,
+    };
+    let last_segment = match base.rfind("::") {
+        Some(idx) => &base[idx + 2..],
+        None => base,
+    };
+    let nam_name = if last_segment.is_empty() {
+        "unknown_nam".to_string()
+    } else {
+        last_segment.to_string()
+    };
+
+    if let Ok(mut guard) = cache.write() {
+        guard.insert(type_id, nam_name.clone());
+    }
+    nam_name
+}
 
 /// An active, coherent GPU compute and presentation execution stream.
 ///
@@ -24,7 +70,7 @@ use utu::GpuWindow;
 /// command buffer sequence synchronized by timeline semaphores.
 pub struct Flow<'a> {
     pub enki: &'a Enki,
-    pub queue: TaskQueue<'a>,
+    pub queue: TaskQueue,
     pub cmd: vk::CommandBuffer,
     pub slot_idx: usize,
     pub timeline_value: u64,
@@ -32,6 +78,10 @@ pub struct Flow<'a> {
     pub sticky_error: Option<anyhow::Error>,
     pub borrow_ledger: FrameBorrowLedger,
     pub timestamp_count: u32,
+
+    pub dur_params: std::time::Duration,
+    pub dur_submit: std::time::Duration,
+    pub dur_wait: std::time::Duration,
 }
 
 impl<'a> Flow<'a> {
@@ -48,36 +98,12 @@ impl<'a> Flow<'a> {
             .current_timeline_value
             .store(timeline_value, Ordering::Release);
 
-        let (cmd, slot_idx, is_static) = {
+        let (cmd, slot_idx) = {
             let mut ring = engine.command_ring.lock().unwrap();
-            let (cmd, slot_idx) = ring
-                .acquire_next_cmd(engine.raw_device(), engine.timeline_semaphore.handle)
+            ring.acquire_next_cmd(engine.raw_device(), engine.timeline_semaphore.handle)
                 .context("[Flow] Failed to acquire command buffer from ring")
-                .unwrap();
-            let is_static = ring.slots[slot_idx].is_statically_recorded;
-            (cmd, slot_idx, is_static)
+                .unwrap()
         };
-
-        let max_queries = engine.max_timestamp_queries;
-        let start_query = (slot_idx as u32) * max_queries;
-
-        if !is_static {
-            unsafe {
-                let begin_info = vk::CommandBufferBeginInfo::default(); // Reusable buffer (بدون ONE_TIME_SUBMIT)
-
-                engine
-                    .raw_device()
-                    .begin_command_buffer(cmd, &begin_info)
-                    .unwrap();
-
-                engine.raw_device().cmd_reset_query_pool(
-                    cmd,
-                    engine.query_pool,
-                    start_query,
-                    max_queries,
-                );
-            }
-        }
 
         Self {
             enki,
@@ -89,6 +115,9 @@ impl<'a> Flow<'a> {
             sticky_error: None,
             borrow_ledger: FrameBorrowLedger::new(),
             timestamp_count: 0,
+            dur_params: std::time::Duration::ZERO,
+            dur_submit: std::time::Duration::ZERO,
+            dur_wait: std::time::Duration::ZERO,
         }
     }
 
@@ -107,7 +136,7 @@ impl<'a> Flow<'a> {
         self.validate_and_present_raw(
             pixels.slot_index,
             pixels._inner.buffer(),
-            pixels.offset as u64,
+            0,
             pixels.len(),
             pixels.stride(),
             caller,
@@ -144,9 +173,6 @@ impl<'a> Flow<'a> {
         _element_stride: usize,
         caller: &'static std::panic::Location<'static>,
     ) {
-        self.borrow_ledger
-            .mark_queued_for_presentation(buffer_id as usize);
-
         let (width, height) = if let Some(window_mutex) = &self.enki.gpu_window {
             let window = window_mutex.lock().unwrap();
             (window.extent.width, window.extent.height)
@@ -170,6 +196,9 @@ impl<'a> Flow<'a> {
             emit_and_abort(&diag);
         }
 
+        self.borrow_ledger
+            .mark_queued_for_presentation(buffer_id as usize);
+
         let task = PresentBufferTask {
             buffer_id,
             buffer,
@@ -184,32 +213,26 @@ impl<'a> Flow<'a> {
     pub(crate) fn nam_impl_direct<F>(
         &mut self,
         space: &Space,
-        args_ctx: anu::nam_args_api::IngressContext<'static>,
-        mut map: NamDispatchMap,
+        args_ctx: anu::nam_args_api::IngressContext,
+        safety_mode: anu::nam_args_api::DispatchSafetyMode,
+        call_site: Option<(&'static str, u32, u32)>,
     ) -> Result<()>
     where
         F: 'static,
     {
         let engine = &self.enki.engine;
+        let type_id = TypeId::of::<F>();
+        let nam_name = resolve_nam_name_cached::<F>();
 
-        let (nam_name, contract) =
-            crate::enki_api::context::contract::resolve_contract_cached::<F>();
-
-        map.nam_name = nam_name.clone();
-        map.expected_contract = contract;
-
-        let required_param_bytes: u64 = args_ctx
-            .descriptors
-            .iter()
-            .map(|d| d.arena_size_bytes as u64)
-            .sum();
-        let arena_capacity = engine.param_arena.size_bytes();
-
-        if required_param_bytes > arena_capacity {
-            let diag =
-                anu::diagnostics::hw::param_arena_overflow(required_param_bytes, arena_capacity);
-            crate::enki_api::context::errors::emit_and_abort(&diag);
-        }
+        let space_contract =
+            anu::nam_args_api::SpaceContract::new(space.size_x, space.size_y, space.size_z);
+        let map = NamDispatchMap::new(
+            &nam_name.as_str(),
+            safety_mode,
+            space_contract,
+            &args_ctx.inputs,
+            call_site,
+        );
 
         if let Err(violation) = BorrowEngine::validate_dispatch(&map, &mut self.borrow_ledger) {
             let diag = anu::diagnostics::ContractDiagnosticBuilder::from_violation(violation, &map);
@@ -217,19 +240,50 @@ impl<'a> Flow<'a> {
         }
 
         let dispatch = space.resolve_dispatch(&engine.hardware_profile);
+        let local_size = dispatch.local_size;
+        let cache_key = (type_id, local_size);
 
-        let input = ComputeSynthesisInput {
-            nam_name: nam_name.clone(),
-            local_size: dispatch.local_size,
-            host_manifest_dir: std::env::var("CARGO_MANIFEST_DIR").ok(),
-            caller_file_path: map.call_site.map(|(f, _, _)| f.to_string()),
-            arg_descriptors: args_ctx.descriptors.clone(),
+        let maybe_artifact = {
+            let cache = get_pipeline_cache();
+            cache
+                .read()
+                .ok()
+                .and_then(|guard| guard.get(&cache_key).cloned())
         };
 
-        let artifact = engine
-            .synthesizer
-            .synthesize_compute(engine, &input)
-            .context("[Flow] JIT synthesis failed for nam")?;
+        let artifact = match maybe_artifact {
+            Some(art) => art,
+            None => {
+                let manifest_dir = CACHED_MANIFEST_DIR
+                    .get_or_init(|| std::env::var("CARGO_MANIFEST_DIR").ok())
+                    .clone();
+
+                let nam_name = nam_name.clone();
+                let input = ComputeSynthesisInput {
+                    nam_name,
+                    local_size,
+                    host_manifest_dir: manifest_dir,
+                    caller_file_path: None,
+                    arg_descriptors: args_ctx.descriptors.clone(),
+                };
+
+                let art = engine
+                    .synthesizer
+                    .synthesize_compute(engine, &input)
+                    .context("[Flow] JIT synthesis failed for nam")?;
+
+                if let Ok(mut guard) = get_pipeline_cache().write() {
+                    guard.insert(cache_key, art.clone());
+                }
+
+                eprintln!(
+                    "[NAM] {} | grid={:?} | local={:?} | stack={}",
+                    input.nam_name, dispatch.global_size, local_size, art.stack_size_per_thread
+                );
+
+                art
+            }
+        };
 
         let total_threads = (dispatch.global_size.0 as u64)
             * (dispatch.global_size.1 as u64)
@@ -250,11 +304,9 @@ impl<'a> Flow<'a> {
                         artifact.stack_size_per_thread,
                         None,
                     );
-
                     if let Some((file, line, col)) = map.call_site {
                         diag.add_span(Span::primary(file, line as usize, col as usize, 1));
                     }
-
                     emit_and_abort(&diag);
                 }
             }
@@ -266,7 +318,7 @@ impl<'a> Flow<'a> {
             pipeline: artifact.pipeline,
             layout: artifact.layout,
             grid_size: dispatch.global_size,
-            local_size: dispatch.local_size,
+            local_size,
             args_ctx,
             stack_bda,
             _stack_buffer: stack_buffer,
@@ -277,19 +329,20 @@ impl<'a> Flow<'a> {
     }
 
     /// Finalizes and submits the recorded flow to the GPU queue, halting on failure.
-    pub fn end_flow(self) {
+    pub fn end_flow(&mut self) {
         if let Err(e) = self.try_end_flow() {
             crate::enki_api::context::errors::handle_execution_error(&e);
         }
     }
 
     /// Finalizes and submits the recorded flow to the GPU queue, returning a `Result`.
-    pub fn try_end_flow(self) -> Result<()> {
+    pub fn try_end_flow(&mut self) -> Result<()> {
         if self.submitted.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
 
         let engine = &self.enki.engine;
+        let structure_hash = self.queue.calculate_structure_hash();
         let recipe = engine.compile_recipe(&self.queue);
 
         let has_present = self
@@ -299,9 +352,9 @@ impl<'a> Flow<'a> {
             .any(|t| matches!(t, RawTask::PresentBuffer(_)));
 
         if has_present && let Some(window_mutex) = &self.enki.gpu_window {
-            self.submit_windowed(&recipe, window_mutex)?;
+            self.submit_windowed(&recipe, structure_hash, window_mutex)?;
         } else {
-            self.submit_headless(&recipe)?;
+            self.submit_headless(&recipe, structure_hash)?;
         }
 
         {
@@ -312,18 +365,42 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
-    fn submit_headless(&self, recipe: &CompiledExecutionRecipe) -> Result<()> {
+    fn submit_headless(
+        &mut self,
+        recipe: &CompiledExecutionRecipe,
+        structure_hash: u64,
+    ) -> Result<()> {
         let engine = &self.enki.engine;
         let device = engine.raw_device();
 
+        let t_p = std::time::Instant::now();
         recipe.update_parameters(engine, &self.queue, self.slot_idx)?;
+        self.dur_params = t_p.elapsed();
 
-        let is_static = {
+        let is_static_match = {
             let ring = engine.command_ring.lock().unwrap();
-            ring.slots[self.slot_idx].is_statically_recorded
+            ring.slots[self.slot_idx].recorded_recipe_hash == Some(structure_hash)
         };
 
-        if !is_static {
+        if !is_static_match {
+            let max_queries = engine.max_timestamp_queries;
+            let start_query = (self.slot_idx as u32) * max_queries;
+
+            unsafe {
+                device.reset_command_buffer(self.cmd, vk::CommandBufferResetFlags::empty())?;
+                let begin_info = vk::CommandBufferBeginInfo::default();
+                device.begin_command_buffer(self.cmd, &begin_info)?;
+
+                if self.timestamp_count > 0 {
+                    device.cmd_reset_query_pool(
+                        self.cmd,
+                        engine.query_pool,
+                        start_query,
+                        max_queries,
+                    );
+                }
+            }
+
             recipe.record_commands(
                 engine,
                 self.cmd,
@@ -337,7 +414,7 @@ impl<'a> Flow<'a> {
             }
 
             let mut ring = engine.command_ring.lock().unwrap();
-            ring.slots[self.slot_idx].is_statically_recorded = true;
+            ring.slots[self.slot_idx].recorded_recipe_hash = Some(structure_hash);
         }
 
         let cmd_buffers = [self.cmd];
@@ -352,12 +429,18 @@ impl<'a> Flow<'a> {
             .command_buffers(&cmd_buffers)
             .signal_semaphores(&signal_semaphores);
 
+        let t_sub = std::time::Instant::now();
         unsafe {
             device.queue_submit(engine.queue.handle, &[submit_info], vk::Fence::null())?;
-            engine
-                .timeline_semaphore
-                .wait_timeline(self.timeline_value, std::time::Duration::from_secs(5))?;
         }
+        self.dur_submit = t_sub.elapsed();
+
+        let t_w = std::time::Instant::now();
+        engine
+            .timeline_semaphore
+            .wait_timeline(self.timeline_value, std::time::Duration::from_secs(30))?;
+
+        self.dur_wait = t_w.elapsed();
 
         Ok(())
     }
@@ -365,6 +448,7 @@ impl<'a> Flow<'a> {
     fn submit_windowed(
         &self,
         recipe: &CompiledExecutionRecipe,
+        structure_hash: u64,
         window_mutex: &Mutex<GpuWindow>,
     ) -> Result<()> {
         let engine = &self.enki.engine;
@@ -378,12 +462,34 @@ impl<'a> Flow<'a> {
 
         recipe.update_parameters(engine, &self.queue, self.slot_idx)?;
 
-        let is_static = {
+        let is_static_match = {
             let ring = engine.command_ring.lock().unwrap();
-            ring.slots[self.slot_idx].is_statically_recorded
+            let slot = &ring.slots[self.slot_idx];
+            slot.recorded_recipe_hash == Some(structure_hash)
+                && slot.recorded_generation == Some(window_lock.generation)
+                && slot.recorded_image_index == Some(image_index)
         };
 
-        if !is_static {
+        if !is_static_match {
+            let max_queries = engine.max_timestamp_queries;
+            let start_query = (self.slot_idx as u32) * max_queries;
+
+            unsafe {
+                device.reset_command_buffer(self.cmd, vk::CommandBufferResetFlags::empty())?;
+
+                let begin_info = vk::CommandBufferBeginInfo::default();
+                device.begin_command_buffer(self.cmd, &begin_info)?;
+
+                if self.timestamp_count > 0 {
+                    device.cmd_reset_query_pool(
+                        self.cmd,
+                        engine.query_pool,
+                        start_query,
+                        max_queries,
+                    );
+                }
+            }
+
             recipe.record_commands(
                 engine,
                 self.cmd,
@@ -410,7 +516,10 @@ impl<'a> Flow<'a> {
             }
 
             let mut ring = engine.command_ring.lock().unwrap();
-            ring.slots[self.slot_idx].is_statically_recorded = true;
+            let slot = &mut ring.slots[self.slot_idx];
+            slot.recorded_recipe_hash = Some(structure_hash);
+            slot.recorded_generation = Some(window_lock.generation);
+            slot.recorded_image_index = Some(image_index);
         }
 
         let wait_semaphores = [window_lock.current_image_acquired_semaphore()];
@@ -480,7 +589,7 @@ impl<'a> Flow<'a> {
     }
 
     /// Pushes a low-level task onto the internal execution queue.
-    pub fn push_task(&mut self, task: RawTask<'a>) {
+    pub fn push_task(&mut self, task: RawTask) {
         self.queue.push(task);
     }
 }
@@ -488,12 +597,12 @@ impl<'a> Flow<'a> {
 impl<'a> Drop for Flow<'a> {
     fn drop(&mut self) {
         if !self.submitted.load(Ordering::SeqCst) {
+            let _ = self.enki.engine.wait_idle();
             let _ = self
                 .enki
                 .engine
                 .timeline_semaphore
                 .signal_timeline(self.timeline_value);
-            let _ = self.enki.engine.wait_idle();
         }
     }
 }

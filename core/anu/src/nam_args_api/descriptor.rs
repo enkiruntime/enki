@@ -11,7 +11,6 @@ pub enum AccessIntent {
 pub enum MemoryDomain {
     ArenaPayload,
     PhysicalStorageBuffer,
-    WorkgroupShared,
     ZeroSized,
 }
 
@@ -24,9 +23,7 @@ pub enum AccessMode {
     GlobalSliceReadWrite,
     AtomicCell,
     AtomicSlice,
-    WorkgroupScratchpad,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ArgDescriptor {
     pub mode: AccessMode,
@@ -153,22 +150,6 @@ impl ArgDescriptor {
             stride: size,
             alignment: align,
             arena_size_bytes: 16,
-        }
-    }
-
-    pub fn workgroup_scratchpad<T: 'static, const N: usize>() -> Self {
-        let size = std::mem::size_of::<T>();
-        let align = std::mem::align_of::<T>();
-
-        Self {
-            mode: AccessMode::WorkgroupScratchpad,
-            domain: MemoryDomain::WorkgroupShared,
-            intent: AccessIntent::ReadWrite,
-            is_optional: false,
-            element_size: size * N,
-            stride: size,
-            alignment: align,
-            arena_size_bytes: 0,
         }
     }
 

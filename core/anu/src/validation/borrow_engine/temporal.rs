@@ -21,7 +21,7 @@ impl FrameBorrowLedger {
     }
 
     pub fn record_dispatch(&mut self, map: &NamDispatchMap) -> Result<(), BorrowViolation> {
-        for input in &map.inputs {
+        for input in map.inputs {
             let root_id = match input.root_id {
                 Some(id) => id,
                 None => continue,

@@ -5,6 +5,6 @@ pub mod type_safety;
 
 pub use crate::gpu_vec;
 pub use context::{Enki, Flow, GpuInstant};
-pub use resources::{GpuAtomic, GpuAtomicVec, GpuParam, GpuTileMem, GpuVec, Slice, SliceMut};
+pub use resources::{GpuAtomic, GpuAtomicVec, GpuParam, GpuVec, Slice, SliceMut};
 pub use space::Space;
 pub use type_safety::*;

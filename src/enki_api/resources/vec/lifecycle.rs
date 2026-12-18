@@ -45,7 +45,6 @@ impl<T: Copy + Send + Sync + 'static> GpuVec<T> {
         self.capacity = new_capacity;
         self.device_address = new_bda;
         self.size_in_bytes = new_size_bytes;
-        self.state = new_buffer.state.clone();
         self._inner = new_buffer;
     }
 
@@ -96,13 +95,11 @@ impl<T: Copy + Send + Sync + 'static> Clone for GpuVec<T> {
 
         Self {
             slot_index: new_slot,
-            offset: self.offset,
             stride: self.stride,
             len: self.len,
             capacity: self.capacity,
             device_address: new_bda,
             size_in_bytes: new_size_bytes,
-            state: new_buffer.state.clone(),
             _inner: new_buffer,
             _phantom: PhantomData,
         }

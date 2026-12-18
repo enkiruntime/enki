@@ -1,6 +1,4 @@
-use anu::nam_args_api::{ArgDescriptor, ArgValue, GpuType, IngressContext};
 use std::ops::{Deref, DerefMut};
-
 /// Container for uniforms and small configuration structs passed directly by value into GPU nam functions.
 ///
 /// Unlike buffer resources, `GpuParam<T>` does not allocate an independent VRAM buffer.
@@ -56,31 +54,5 @@ impl<T> DerefMut for GpuParam<T> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.value
-    }
-}
-
-impl<T: Copy + Send + Sync + 'static> GpuType for GpuParam<T> {
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::by_value::<T>()
-    }
-
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        let size = std::mem::size_of::<T>();
-        let bytes =
-            unsafe { std::slice::from_raw_parts(&self.value as *const T as *const u8, size) }
-                .to_vec();
-
-        let desc = Self::describe();
-        ctx.push_arg(ArgValue::Payload(bytes), desc);
-    }
-}
-
-impl<T: Copy + Send + Sync + 'static> GpuType for &GpuParam<T> {
-    fn describe() -> ArgDescriptor {
-        ArgDescriptor::by_value::<T>()
-    }
-
-    fn collect<'a>(&self, ctx: &mut IngressContext<'a>) {
-        GpuType::collect(*self, ctx);
     }
 }
